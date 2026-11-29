@@ -1,15 +1,20 @@
 echo "${_group}Generating secret key ..."
 
-HAS_SECRET_TOKEN=$(grep -E 'SECRET_KEY_BASE|SECRET_TOKEN' $ENV_FILE | awk '{split($0,a,"="); print a[2]}')
+secret=$(state_env_value SECRET_KEY_BASE) || secret=""
+if [ -z "$secret" ]; then
+  # Keep installs that still only carry the deprecated SECRET_TOKEN working.
+  secret=$(state_env_value SECRET_TOKEN) || secret=""
+fi
 
-if [ -z "$HAS_SECRET_TOKEN" ]; then
-  token=$(export LC_ALL=C; head /dev/urandom | tr -dc "a-z0-9" | head -c 128 | sed -e 's/[\/&]/\\&/g')
-  sed -i -e 's/^SECRET_TOKEN=.*$/SECRET_TOKEN='"'$token'"'/' $ENV_FILE
-  sed -i -e 's/^SECRET_KEY_BASE=.*$/SECRET_KEY_BASE='"'$token'"'/' $ENV_FILE
-  clean_sed_temp_file $ENV_FILE
-  echo "Secret key written to .env: \`${token}\`"
+if [ -n "$secret" ]; then
+  echo "Secret key already set, skipped"
 else
-  echo "Secret key had been write, skipped"
+  # pipefail is disabled in this subshell: head -c 128 closes the pipe early,
+  # which would otherwise make the pipeline (and deploy) fail with SIGPIPE.
+  secret=$(set +o pipefail; LC_ALL=C head -c 4096 /dev/urandom | tr -dc 'a-z0-9' | head -c 128)
+  state_env_set SECRET_KEY_BASE "$secret" || true
+  # Never echo the value: this log is what the issue template asks users to paste.
+  echo "Secret key written to .env"
 fi
 
 echo "${_endgroup}"
