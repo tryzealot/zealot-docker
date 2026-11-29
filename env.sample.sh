@@ -9,3 +9,6 @@
 
 # Set the location of the zealot data to either "docker" or "local"
 # export ZEALOT_FORCE_VOLUME=docker
+
+# Zealot Pro is configured in .env, not here. See the Zealot Pro section of
+# config.env.

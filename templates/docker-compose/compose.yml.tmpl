@@ -1,9 +1,10 @@
+# zealot-docker: managed ssl=@SSL_MODE@ postgres=@POSTGRES_TAG@ volumes=@VOLUMES_MODE@ path=@VOLUMES_PATH@
 x-restart-policy: &restart_policy
   restart: unless-stopped
 
 x-defaults: &defaults
   <<: *restart_policy
-  image: ghcr.io/tryzealot/zealot:latest
+  image: ghcr.io/tryzealot/zealot:@ZEALOT_TAG@
   depends_on:
     - postgres
   env_file: .env
@@ -24,12 +25,15 @@ x-defaults: &defaults
 services:
   postgres:
     <<: *restart_policy
-    image: postgres:14-alpine
+    image: postgres:@POSTGRES_TAG@-alpine
     volumes:
       - zealot-postgres:/var/lib/postgresql/data
     environment:
-      POSTGRES_PASSWORD: ze@l0t
+@POSTGRES_PGDATA@      POSTGRES_USER: ${ZEALOT_POSTGRES_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${ZEALOT_POSTGRES_PASSWORD:-ze@l0t}
+      POSTGRES_DB: ${ZEALOT_POSTGRES_DB_NAME:-zealot}
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres"]
+      test: ["CMD", "pg_isready", "-U", "${ZEALOT_POSTGRES_USERNAME:-postgres}"]
   zealot:
     <<: *defaults
+@ZEALOT_PORTS@@WEB_SERVICE@@VOLUMES_BLOCK@
