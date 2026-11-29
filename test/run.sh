@@ -109,9 +109,13 @@ test_fresh_install_renders_compose() {
   state_call "$dir" -- state_compose_ensure >/dev/null || return 1
 
   first=$(head -n1 "$dir/docker-compose.yml")
-  assert_contains "$first" "managed ssl=false volumes=external" || return 1
+  assert_contains "$first" "managed ssl=false postgres=18 volumes=external" || return 1
   assert_file_contains "$dir/docker-compose.yml" '      - "${ZEALOT_NO_SSL_PORT:-80}:80"' || return 1
   assert_file_contains "$dir/docker-compose.yml" "/api/health" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "image: postgres:18-alpine" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "- zealot-postgres:/var/lib/postgresql/data" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "PGDATA: /var/lib/postgresql/data/18" || return 1
+  grep -Fxq '      PGDATA: /var/lib/postgresql/data/18' "$dir/docker-compose.yml" || { echo "    malformed PGDATA line" >&2; return 1; }
   ! grep -q '^  web:' "$dir/docker-compose.yml" || { echo "    unexpected web service" >&2; return 1; }
 }
 
@@ -297,9 +301,67 @@ test_turn_things_off_stops_after_change() {
   assert_contains "$out" "DC-CALLED down -t 60 --rmi local --remove-orphans"
 }
 
+ test_existing_postgres_tag_is_kept() {
+  local dir out sum1 sum2
+  dir=$(sandbox)
+  printf '# zealot-docker: managed ssl=false postgres=14 volumes=external path=\nservices:\n  postgres:\n    image: postgres:14-alpine\n    volumes:\n      - zealot-postgres:/var/lib/postgresql/data\n  zealot:\n    image: ghcr.io/tryzealot/zealot:latest\n' > "$dir/docker-compose.yml"
+
+  out=$(state_call "$dir" -- state_compose_ensure 2>&1) || return 1
+
+  assert_contains "$out" "PostgreSQL 14 is kept for this existing deployment" || return 1
+  assert_contains "$out" "PostgreSQL 18 is available for fresh installs" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "image: postgres:14-alpine" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "- zealot-postgres:/var/lib/postgresql/data" || return 1
+  assert_not_contains "$(cat "$dir/docker-compose.yml")" "/var/lib/postgresql/data/18" || return 1
+
+  sum1=$(sha256sum "$dir/docker-compose.yml" | cut -d' ' -f1)
+  state_call "$dir" -- state_compose_ensure >/dev/null || return 1
+  sum2=$(sha256sum "$dir/docker-compose.yml" | cut -d' ' -f1)
+  assert_eq "$sum2" "$sum1"
+}
+
+ test_compose_postgres_tag_overrides_marker() {
+  local dir
+  dir=$(sandbox)
+  printf '# zealot-docker: managed ssl=false postgres=18 volumes=external path=\nservices:\n  postgres:\n    image: postgres:14-alpine\n    volumes:\n      - zealot-postgres:/var/lib/postgresql/data\n  zealot:\n    image: ghcr.io/tryzealot/zealot:latest\n' > "$dir/docker-compose.yml"
+
+  state_call "$dir" -- state_compose_ensure >/dev/null || return 1
+
+  assert_file_contains "$dir/docker-compose.yml" "image: postgres:14-alpine" || return 1
+}
+
+ test_missing_postgres_tag_falls_back_to_legacy() {
+  local dir out
+  dir=$(sandbox)
+  printf '# zealot-docker: managed ssl=false volumes=external path=\nservices:\n  zealot:\n    image: ghcr.io/tryzealot/zealot:latest\n' > "$dir/docker-compose.yml"
+
+  out=$(state_call "$dir" -- state_compose_ensure 2>&1) || return 1
+
+  assert_contains "$out" "PostgreSQL 14 is kept" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "image: postgres:14-alpine" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "- zealot-postgres:/var/lib/postgresql/data" || return 1
+}
+
+ test_existing_version_scoped_pgdata_is_kept() {
+  local dir sum1 sum2
+  dir=$(sandbox)
+  printf '# zealot-docker: managed ssl=false postgres=18 volumes=external path=\nservices:\n  postgres:\n    image: postgres:18-alpine\n    environment:\n      PGDATA: /var/lib/postgresql/data/18\n    volumes:\n      - zealot-postgres:/var/lib/postgresql/data\n  zealot:\n    image: ghcr.io/tryzealot/zealot:latest\n' > "$dir/docker-compose.yml"
+  sum1=$(sha256sum "$dir/docker-compose.yml" | cut -d' ' -f1)
+
+  state_call "$dir" -- state_compose_ensure >/dev/null || return 1
+  sum2=$(sha256sum "$dir/docker-compose.yml" | cut -d' ' -f1)
+
+  assert_eq "$sum2" "$sum1" || return 1
+  assert_file_contains "$dir/docker-compose.yml" "PGDATA: /var/lib/postgresql/data/18"
+}
+
 echo "deploy-state tests"
 check "fresh install renders compose" test_fresh_install_renders_compose
 check "rerun is byte identical" test_rerun_is_byte_identical
+check "existing postgres tag is kept" test_existing_postgres_tag_is_kept
+check "existing version-scoped PGDATA is kept" test_existing_version_scoped_pgdata_is_kept
+check "compose postgres tag overrides marker" test_compose_postgres_tag_overrides_marker
+check "missing postgres tag falls back to legacy" test_missing_postgres_tag_falls_back_to_legacy
 check "unmanaged compose is untouched" test_unmanaged_compose_is_untouched
 check "legacy header is recognized" test_legacy_header_is_recognized
 check "reconfigure applies new state" test_reconfigure_applies_new_state
