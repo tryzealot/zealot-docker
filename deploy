@@ -14,6 +14,7 @@ if [ -e "./env.sh" ]; then
   source "./env.sh"
 fi
 source "$(dirname $0)/scripts/function.sh"
+source "$(dirname $0)/scripts/deploy-state.sh"
 
 source "scripts/load-cli-parser.sh"
 source "scripts/detect-platform.sh"
@@ -27,12 +28,13 @@ source "scripts/check-minimum-requirements.sh"
 
 # Let's go! Start impacting things.
 source "scripts/generate-env-file.sh"
-source "scripts/turn-things-off.sh"
 source "scripts/generate-secret-key.sh"
 source "scripts/generate-domain.sh"
 source "scripts/configure-cert.sh"
-source "scripts/generate-compose-file.sh"
-source "scripts/configure-zealot-version.sh"
 source "scripts/configure-volumes.sh"
+source "scripts/generate-compose-file.sh"
+# Stopping containers is an action, not state: it only happens when the
+# generated compose file actually changed.
+source "scripts/turn-things-off.sh"
 source "scripts/fetch-docker-images.sh"
 source "scripts/wrap-up.sh"

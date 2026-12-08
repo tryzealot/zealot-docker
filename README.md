@@ -21,6 +21,16 @@ you just need to run the ./deploy script to automatically generate it, then chec
 [sudo] ./deploy
 ```
 
+### Upgrading to Zealot Pro
+
+Set `ZEALOT_PRO_LICENSE` in `.env` (see the Zealot Pro section of `config.env`), then recreate the containers:
+
+```sh
+docker-compose up -d --force-recreate
+```
+
+The license key can be found on the checkout success page or in the license delivery email.
+
 ## 备份 Backup
 
 ```sh

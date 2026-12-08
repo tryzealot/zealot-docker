@@ -1,24 +1,34 @@
 echo "${_group}Generating domain ..."
 
-DOMAIN_FROM_USER=0
-DOMAIN=$(grep 'ZEALOT_DOMAIN' $ENV_FILE | awk '{split($0,a,"="); print a[2]}')
+# The domain must end up in .env even when it came from env.sh: compose passes
+# .env into the app container, but does not forward arbitrary host variables.
+DOMAIN="${ZEALOT_DOMAIN:-}"
+[ -n "$DOMAIN" ] || DOMAIN=$(state_env_value ZEALOT_DOMAIN) || DOMAIN=""
+
 if [ -z "$DOMAIN" ]; then
-  DOMAIN_FROM_USER=1
+  if [ "${ASSUME_YES:-0}" == 1 ]; then
+    echo "ERROR: ZEALOT_DOMAIN is required; set it in .env." >&2
+    exit 1
+  fi
   echo "Input zealot domain, without http(s):// (eg, zealot.test)."
   printf "ZEALOT_DOMAIN="
-  read DOMAIN
-else
-  echo "Read zealot domain: ${DOMAIN}, skipped"
+  read -r DOMAIN
 fi
 
 if [ -z "$DOMAIN" ]; then
-  echo "Read ZEALOT_DOMAIN failed, skipped"
+  echo "ERROR: empty ZEALOT_DOMAIN, aborting." >&2
+  exit 1
+fi
+
+# Accept a pasted URL and store the bare host.
+DOMAIN=${DOMAIN#http://}
+DOMAIN=${DOMAIN#https://}
+DOMAIN=${DOMAIN%/}
+
+if state_env_set ZEALOT_DOMAIN "$DOMAIN"; then
+  echo "Domain written to .env"
 else
-  if [ "$DOMAIN_FROM_USER" == "1" ]; then
-    sed -i -e 's/^.*ZEALOT_DOMAIN=.*$/ZEALOT_DOMAIN='"$DOMAIN"'/' $ENV_FILE
-    clean_sed_temp_file $ENV_FILE
-    echo "Domain written to .env"
-  fi
+  echo "Domain already set, skipped"
 fi
 
 echo "${_endgroup}"

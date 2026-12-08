@@ -17,8 +17,19 @@ fi
 
 MINIMIZE_DOWNTIME="${MINIMIZE_DOWNTIME:-}"
 
-ZEALOT_TAG=latest
-ZEALOT_USE_SSL=false
+# ZEALOT_TAG_SET records whether the tag came from the environment or a CLI
+# flag. Without it a rerun cannot tell "user wants latest" from "keep whatever
+# the generated compose already pins".
+ZEALOT_TAG_SET=${ZEALOT_TAG_SET:-0}
+if [ -n "${ZEALOT_TAG:-}" ]; then
+  ZEALOT_TAG_SET=1
+fi
+ZEALOT_TAG="${ZEALOT_TAG:-latest}"
+
+# Resolved during this run by configure-cert.sh / configure-volumes.sh.
+ZEALOT_USE_SSL=""
+ZEALOT_VOLUMES_MODE=""
+ZEALOT_VOLUMES_PATH=""
 
 ZEALOT_ROOT=$(dirname $0)
 EXAMPLE_ENV_FILE="config.env"

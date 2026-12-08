@@ -1,120 +1,79 @@
 echo "${_group}Configuring Docker volumes ..."
 
-detect_volumes_exists () {
-  local HAS_APP_VOLUME=$(docker volume ls | grep -v DRIVER | grep zealot- | wc -l 2> /dev/null)
+##
+## Create the named volume if it is missing. Idempotent on purpose: an earlier
+## install may have created only some of them.
+##
+ensure_volume() {
+  local name=$1
+  if docker volume inspect "$name" >/dev/null 2>&1; then
+    echo "Volume $name already exists"
+  else
+    docker volume create --name="$name" >/dev/null
+    echo "Created volume $name"
+  fi
+}
 
-  # if gt 0, means zealot volumes exists, return 0
-  if [ $HAS_APP_VOLUME -gt 0 ]; then
-    echo "Zealot volumes already exists, skipped"
+create_external_volumes() {
+  ensure_volume zealot-uploads
+  ensure_volume zealot-backup
+  ensure_volume zealot-postgres
+  ZEALOT_VOLUMES_MODE=external
+  ZEALOT_VOLUMES_PATH=""
+}
+
+configure_local_volumes() {
+  local path=$1
+  if [ -z "$path" ]; then
+    echo "ERROR: local volumes need a path; set ZEALOT_STORED_PATH or answer the prompt." >&2
+    return 1
+  fi
+  mkdir -p "$path/zealot/uploads" "$path/zealot/backup" "$path/postgres"
+  ZEALOT_VOLUMES_MODE=local
+  ZEALOT_VOLUMES_PATH=$path
+  echo "Using local path: $path"
+}
+
+choose_volumes() {
+  local path action
+  if [ "${ASSUME_YES:-0}" == 1 ]; then
+    VOLUMES_CHOICE=external
     return 0
   fi
-}
-
-##
-## Create docker volumes for zealot
-##
-create_docker_volumes () {
-  # always remove zealot-app volume to make sure use old zealot data
-  local HAS_APP_VOLUME=$(docker volume ls | grep -v DRIVER | grep zealot-app | wc -l 2> /dev/null)
-  if [ -z "$HAS_APP_VOLUME" ]; then
-    docker volume rm zealot-app
-  fi
-
-  # check if detect_volumes_exists, if not use below code flow
-  detect_volumes_exists && return 0
-
-  echo "Created $(docker volume create --name=zealot-uploads)."
-  echo "Created $(docker volume create --name=zealot-backup)."
-  echo "Created $(docker volume create --name=zealot-postgres)."
-
-  if [ "${REDIS_ENABLED_LEGACY:-0}" == 1 ]; then
-    echo "Created $(docker volume create --name=zealot-redis)."
-    cat $TEMPLATE_DOCKER_COMPOSE_PATH/external-volumes-redis.yml >> $DOCKER_COMPOSE_FILE
-  else
-    cat $TEMPLATE_DOCKER_COMPOSE_PATH/external-volumes.yml >> $DOCKER_COMPOSE_FILE
-  fi
-
-  echo "Exteral volumes write to file: $DOCKER_COMPOSE_FILE"
-}
-
-configure_local_docker_volumes() {
-  echo "Which path do you want to storage?"
-  printf "ZEALOT_STORED_PATH="
-  read stored
-
-  if [ -z "$stored" ]; then
-    echo "Read ZEALOT_STORED_PATH failed, Quitting"
-    exit
-  else
-    if [ "${REDIS_ENABLED_LEGACY:-0}" == 1 ]; then
-      cat $TEMPLATE_DOCKER_COMPOSE_PATH/local-volumes-redis.yml >> $DOCKER_COMPOSE_FILE
-      mkdir -p "$stored/redis"
-    else
-      cat $TEMPLATE_DOCKER_COMPOSE_PATH/local-volumes.yml >> $DOCKER_COMPOSE_FILE
-    fi
-
-    mkdir -p "$stored/zealot/uploads"
-    mkdir -p "$stored/zealot/backup"
-    mkdir -p "$stored/postgres"
-
-    sed -i -e 's|/tmp|'"$stored"'|g' $DOCKER_COMPOSE_FILE
-    clean_sed_temp_file $DOCKER_COMPOSE_FILE
-
-    echo "Local volumes '$stored' write to file: $DOCKER_COMPOSE_FILE"
-  fi
-}
-
-choose_volumes () {
-  set +u
-  echo "ZEALOT_FORCE_VOLUME=${ZEALOT_FORCE_VOLUME}"
-
-  if [ -n "$ZEALOT_FORCE_VOLUME" ]; then
-    case "$ZEALOT_FORCE_VOLUME" in
-      "docker" )
-        create_docker_volumes;;
-      "local" )
-        configure_local_docker_volumes;;
-      * )
-        echo "Invalid ZEALOT_FORCE_VOLUME value, Quitting"
-        exit
-        ;;
-    esac
-    set -u
-    return
-  fi
-  set -u
 
   printf "Which way do you choose to storage zealot data?\n\
   Use Docker [V]olumes (default)\n\
   Use [L]ocal file system\n"
-  read -n 1 action
+  read -r -n 1 action
   echo ""
 
-  local STORAGE=volumes
   case "$action" in
-    V | v )
-      create_docker_volumes;;
     L | l )
-      configure_local_docker_volumes;;
+      path=$(state_volumes_path) || path=""
+      if [ -z "$path" ]; then
+        printf "ZEALOT_STORED_PATH="
+        read -r path
+      fi
+      VOLUMES_PATH_CHOICE=$path
+      VOLUMES_CHOICE=local;;
     * )
-      ;;
+      VOLUMES_CHOICE=external;;
   esac
-
-  if [ -z "$action" ]; then
-    create_docker_volumes
-  fi
 }
 
-if [ -f "$DOCKER_COMPOSE_FILE" ]; then
-  VOLUMES_EXISTS=$(grep -cE "^(\s+)zealot\-(\w+):" $DOCKER_COMPOSE_FILE || true)
-else
-  VOLUMES_EXISTS=0
-fi
-echo "VOLUMES_EXISTS=$VOLUMES_EXISTS"
-if [[ "$VOLUMES_EXISTS" -gt 3 ]]; then
-  echo "Volumes already exists, skipped"
-else
+# Only the question is skipped when the state is already known. The action
+# always runs, so a volume deleted by hand gets recreated.
+forced=$(state_forced_volumes) || forced=""
+desired=$(state_volumes_mode) || desired=""
+if [ -z "$desired" ] || { [ "${RECONFIGURE:-0}" == 1 ] && [ -z "$forced" ]; }; then
   choose_volumes
+  desired=$VOLUMES_CHOICE
 fi
+
+case "$desired" in
+  external) create_external_volumes;;
+  local) configure_local_volumes "${VOLUMES_PATH_CHOICE:-$(state_volumes_path || true)}" || exit 1;;
+  *) echo "ERROR: invalid volumes mode '$desired' (expected external or local)." >&2; exit 1;;
+esac
 
 echo "${_endgroup}"

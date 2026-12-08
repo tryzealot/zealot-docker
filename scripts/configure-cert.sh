@@ -6,13 +6,11 @@ CERTS_PATH="${CADDY_VOLUME_PATH}/${CERTS_NAME}"
 DOCKER_CADDY_FILE="${CADDY_ROOTFS_PATH}/${CADDYFILE_NAME}"
 DOCKER_CERTS_PATH="${CADDY_ROOTFS_PATH}/${CERTS_NAME}"
 
-
 ##
 ## Check or generate Caddyfile
 ##
 check_or_generate_caddyfile () {
-  mkdir -p $CADDY_VOLUME_PATH
-  mkdir -p $CERTS_PATH
+  mkdir -p "$CADDY_VOLUME_PATH" "$CERTS_PATH"
   if [ -f "$CADDY_FILE" ]; then
     echo "${CADDY_FILE} file already exists, skipped."
   else
@@ -25,127 +23,133 @@ check_or_generate_caddyfile () {
 ## Check or configure Let's Encrypt SSL
 ##
 check_or_configure_letsencrypt_ssl () {
-  echo "${_group}Configuring Let's Encrypt SSL/TLS ..."
-  echo "What is you email for let's encrypt?"
-  printf "ZEALOT_CERT_EMAIL="
-  read email
+  local email
+  email="${ZEALOT_CERT_EMAIL:-}"
+  [ -n "$email" ] || email=$(state_env_value ZEALOT_CERT_EMAIL) || email=""
 
   if [ -z "$email" ]; then
-    echo "Read ZEALOT_CERT_EMAIL failed, Quitting"
-    exit
-  else
-    sed -i -e 's/^.*ZEALOT_CERT_EMAIL=.*$/ZEALOT_CERT_EMAIL='"$email"'/' $ENV_FILE
-    clean_sed_temp_file $ENV_FILE
-    echo "Let's Encrypt email written to .env"
-
-    check_or_generate_caddyfile
+    if [ "${ASSUME_YES:-0}" == 1 ]; then
+      echo "ERROR: ZEALOT_CERT_EMAIL is required for Let's Encrypt; set it in .env." >&2
+      return 1
+    fi
+    echo "What is your email for Let's Encrypt?"
+    printf "ZEALOT_CERT_EMAIL="
+    read -r email
   fi
 
-  ZEALOT_USE_SSL="letsencrypt"
+  if [ -z "$email" ]; then
+    echo "ERROR: empty ZEALOT_CERT_EMAIL, aborting." >&2
+    return 1
+  fi
+
+  if state_env_set ZEALOT_CERT_EMAIL "$email"; then
+    echo "Let's Encrypt email written to .env"
+  else
+    echo "Let's Encrypt email already set, skipped"
+  fi
+
+  check_or_generate_caddyfile
+  ZEALOT_USE_SSL=letsencrypt
 }
 
 ##
-## Check or Generate self signed SSL
+## Check or generate self signed SSL
 ##
 check_or_generate_selfsigned_ssl () {
-  DOMAIN_NAME=$(grep 'ZEALOT_DOMAIN' $ENV_FILE | awk '{split($0,a,"="); print a[2]}')
-  echo "${_group}Configuring self signed SSL/TLS cert ... ${DOMAIN_NAME}"
+  local domain cert_name key_name cert_file key_file waited docker_certs_escaped
+  domain="${ZEALOT_DOMAIN:-}"
+  [ -n "$domain" ] || domain=$(state_env_value ZEALOT_DOMAIN) || domain=""
 
-  CERT_NAME="${DOMAIN_NAME}.pem"
-  KEY_NAME="${DOMAIN_NAME}-key.pem"
-  CERT_FILE="${CERTS_PATH}/${CERT_NAME}"
-  KEY_FILE="${CERTS_PATH}/${KEY_NAME}"
+  if [ -z "$domain" ]; then
+    echo "ERROR: ZEALOT_DOMAIN is required for a self-signed certificate." >&2
+    return 1
+  fi
 
-  docker run --rm --name zealot-mkcert \
-    -v $(pwd)/$CERTS_PATH:/root/.local/share/mkcert \
-    icyleafcn/mkcert \
-    /bin/ash -c "mkcert -install && mkcert ${DOMAIN_NAME}" 1> /dev/null
+  echo "${_group}Configuring self signed SSL/TLS cert ... ${domain}"
 
-  while true; do
-    if [ -f "$CERT_FILE" ] && [ -f "$KEY_FILE" ];then
-      sed -i -e 's/^.*ZEALOT_CERT=.*$/ZEALOT_CERT='"$CERT_NAME"'/' $ENV_FILE
-      sed -i -e 's/^.*ZEALOT_CERT_KEY=.*$/ZEALOT_CERT_KEY='"$KEY_NAME"'/' $ENV_FILE
-      clean_sed_temp_file $ENV_FILE
-      echo "Generated cert and key to $CERTS_PATH"
+  cert_name="${domain}.pem"
+  key_name="${domain}-key.pem"
+  cert_file="${CERTS_PATH}/${cert_name}"
+  key_file="${CERTS_PATH}/${key_name}"
 
-      check_or_generate_caddyfile
+  if [ -f "$cert_file" ] && [ -f "$key_file" ]; then
+    echo "Certificate already exists, skipped: $cert_file"
+  else
+    # -w makes mkcert write the leaf cert/key into the mounted CAROOT instead
+    # of relying on the image's WORKDIR.
+    docker run --rm --name zealot-mkcert \
+      -v "$(pwd)/${CERTS_PATH}:/root/.local/share/mkcert" \
+      -w /root/.local/share/mkcert \
+      icyleafcn/mkcert \
+      /bin/ash -c "mkcert -install && mkcert ${domain}" 1> /dev/null || true
 
-      if [ grep 'tls {$ZEALOT_CERT_EMAIL}' $CADDY_FILE ]; then
-        echo "CAN NOT read \$ZEALOT_CERT_EMAIL variable in $CADDY_FILE, abort"
-        exit
-      else
-        local TEMP_PATH=$(echo $DOCKER_CERTS_PATH | sed 's/\//\\\//g')
-        sed -i -e 's/{$ZEALOT_CERT_EMAIL}/'"$TEMP_PATH"'\/{$ZEALOT_CERT} '"$TEMP_PATH"'\/{$ZEALOT_CERT_KEY}/' $CADDY_FILE
-        clean_sed_temp_file $CADDY_FILE
-        echo "Self-signed cert and key written to $CADDY_FILE"
-      fi
+    waited=0
+    while [ $waited -lt 30 ] && { [ ! -f "$cert_file" ] || [ ! -f "$key_file" ]; }; do
+      sleep 1
+      waited=$((waited + 1))
+    done
 
-      break
+    if [ ! -f "$cert_file" ] || [ ! -f "$key_file" ]; then
+      echo "ERROR: mkcert did not produce $cert_file / $key_file after 30s." >&2
+      return 1
     fi
-    sleep 1
-  done
 
-  ZEALOT_USE_SSL="self-signed"
+    echo "Generated cert and key to $CERTS_PATH"
+  fi
+
+  state_env_set ZEALOT_CERT "$cert_name" || true
+  state_env_set ZEALOT_CERT_KEY "$key_name" || true
+
+  check_or_generate_caddyfile
+
+  if grep -qF '{$ZEALOT_CERT_EMAIL}' "$CADDY_FILE"; then
+    docker_certs_escaped=$(printf '%s' "$DOCKER_CERTS_PATH" | sed -e 's/[\/&|]/\\&/g')
+    sed -i -e "s|{\$ZEALOT_CERT_EMAIL}|${docker_certs_escaped}/{\$ZEALOT_CERT} ${docker_certs_escaped}/{\$ZEALOT_CERT_KEY}|" "$CADDY_FILE"
+    clean_sed_temp_file "$CADDY_FILE"
+    echo "Self-signed cert and key written to $CADDY_FILE"
+  fi
+
+  ZEALOT_USE_SSL=self-signed
 }
 
 ##
 ## Start deploy flow
 ##
-choose_deploy () {
-  set +u
-  if [ -n $ZEALOT_FORCE_SSL ]; then
-    case "$ZEALOT_FORCE_SSL" in
-      "letsencrypt" )
-        check_or_configure_letsencrypt_ssl;;
-      "self-signed" )
-        check_or_generate_selfsigned_ssl;;
-      "false" )
-        SSL_NAME=false
-        ;;
-      * )
-        echo "ZEALOT_FORCE_SSL is not set, setup it."
-        ;;
-    esac
-    echo "${_endgroup}"
+choose_ssl_mode () {
+  local action
+  if [ "${ASSUME_YES:-0}" == 1 ]; then
+    SSL_CHOICE=letsencrypt
+    return 0
   fi
-  set -u
 
   printf "How do you deploy?\n\
-  Use [L]et's Encryt SSL (default)\n\
+  Use [L]et's Encrypt SSL (default)\n\
   Use [S]elf-signed SSL\n\
   Do [n]ot use SSL? \n"
-  read -n 1 action
+  read -r -n 1 action
   echo ""
 
-  local SSL_NAME=letsencrypt
   case "$action" in
-    L | l )
-      check_or_configure_letsencrypt_ssl;;
-    S | s )
-      check_or_generate_selfsigned_ssl;;
-    * )
-      SSL_NAME=false
-      ;;
+    S | s ) SSL_CHOICE=self-signed;;
+    N | n ) SSL_CHOICE=false;;
+    * ) SSL_CHOICE=letsencrypt;;
   esac
-
-  if [ -z "$action" ]; then
-    check_or_configure_letsencrypt_ssl
-  fi
-
-  echo "${_endgroup}"
 }
 
-if [ -f "$DOCKER_COMPOSE_FILE" ]; then
-  if [ -n "cat $DOCKER_COMPOSE_FILE | grep '# USE SSL:'" ]; then
-    HAS_DOCKERDOCKER_COMPOSE_FILE="true"
-    echo "Cert already configured, skipped"
-  else
-    echo "Detected docker-compose file AND its not writon by zealot, at your own risk!!!"
-  fi
+# Only the question is skipped when the state is already known. The action
+# always runs, so a half-finished install (missing Caddyfile or cert) heals.
+forced=$(state_forced_ssl) || forced=""
+desired=$(state_ssl_mode) || desired=""
+if [ -z "$desired" ] || { [ "${RECONFIGURE:-0}" == 1 ] && [ -z "$forced" ]; }; then
+  choose_ssl_mode
+  desired=$SSL_CHOICE
 fi
 
-if [ "$HAS_DOCKERDOCKER_COMPOSE_FILE" == "false" ]; then
-  choose_deploy
-else
-  echo "${_endgroup}"
-fi
+case "$desired" in
+  letsencrypt) check_or_configure_letsencrypt_ssl || exit 1;;
+  self-signed) check_or_generate_selfsigned_ssl || exit 1;;
+  false) ZEALOT_USE_SSL=false;;
+  *) echo "ERROR: invalid SSL mode '$desired' (expected letsencrypt, self-signed, or false)." >&2; exit 1;;
+esac
+
+echo "${_endgroup}"

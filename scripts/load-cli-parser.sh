@@ -3,7 +3,8 @@ echo "${_group}Parsing command line ..."
 MINIMIZE_DOWNTIME="${MINIMIZE_DOWNTIME:-}"
 SKIP_UPDATE="${SKIP_UPDATE:-"false"}"
 SKIP_COMMIT_CHECK="${SKIP_COMMIT_CHECK:-0}"
-REDIS_ENABLED_LEGACY="${REDIS_ENABLED_LEGACY:-"false"}"
+RECONFIGURE="${RECONFIGURE:-0}"
+ASSUME_YES="${ASSUME_YES:-0}"
 
 ##
 ## Banner
@@ -24,7 +25,9 @@ Install Zealot with docker-compose.
 Options:
  -h, --help             Show this message and exit.
  --skip-update          Skip docker-compose pull the images (default value: ${SKIP_UPDATE}).
- --redis-enabled-legacy LEGACY MODE: enable legacy Redis support (default value: ${REDIS_ENABLED_LEGACY}).
+ --use-nightly          Use the nightly image instead of the current tag.
+ --reconfigure          Ask again and regenerate docker-compose.yml from the current answers.
+ --yes, -y              Do not ask anything; use recorded state or defaults.
  --minimize-downtime    EXPERIMENTAL: try to keep accepting events for as long as possible while upgrading.
                         This will disable cleanup on error, and might leave your installation in partially upgraded state.
                         This option might not reload all configuration, and is only meant for in-place upgrades.
@@ -36,10 +39,11 @@ while (( $# )); do
   case "$1" in
     -h | --help) show_help; exit;;
     --skip-update) SKIP_UPDATE=1;;
-    --use-nightly) ZEALOT_TAG=nightly;;
+    --use-nightly) ZEALOT_TAG=nightly; ZEALOT_TAG_SET=1;;
+    --reconfigure) RECONFIGURE=1;;
+    --yes | -y) ASSUME_YES=1;;
     --minimize-downtime) MINIMIZE_DOWNTIME=1;;
     --skip-commit-check) SKIP_COMMIT_CHECK=1;;
-    --redis-enabled-legacy) REDIS_ENABLED_LEGACY=1;;
     --) ;;
     *) echo "Unexpected argument: $1. Use --help for usage information."; exit 1;;
   esac
